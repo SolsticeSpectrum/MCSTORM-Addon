@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "mcstorm-addon",
+  "version": "${version}",
+  "name": "MCSTORM Addon",
+  "description": "Meteor addon for anarchy environments",
+  "authors": [
+    "DarkReaper231"
+  ],
+  "contact": {
+    "repo": "https://github.com/DarkReaper231"
+  },
+  "icon": "assets/mcstorm/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "meteor": [
+      "org.mcstorm.McStorm"
+    ]
+  },
+  "mixins": [
+    "mcstorm.mixins.json"
+  ],
+  "accessWidener" : "mcstorm.accesswidener",
+  "custom": {
+    "meteor-client:color": "0,200,255"
+  },
+  "depends": {
+    "java": ">=17",
+    "minecraft": ">=${mc_version}",
+    "meteor-client": "*"
+  }
+}

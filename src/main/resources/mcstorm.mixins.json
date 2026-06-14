@@ -1,0 +1,22 @@
+{
+  "required": true,
+  "package": "org.mcstorm.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "client": [
+    "AbstractSignEditScreenMixin",
+    "ClientPlayerEntityMixin",
+    "MessageHandlerMixin",
+    "MinecraftClientMainMixin",
+    "TitleScreenMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "mixins": [
+    "HandshakeC2SPacketMixin",
+    "ISystems",
+    "LlamaPigStriderEntityMixin",
+    "NotebotMixin",
+    "PlayerEntityMixin"
+  ]
+}

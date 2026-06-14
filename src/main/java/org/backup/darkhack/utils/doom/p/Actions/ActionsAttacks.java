@@ -1,0 +1,321 @@
+/*
+ * Copyright (C) 1993-1996 by id Software, Inc.
+ * Copyright (C) 2017 Good Sign
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+package org.mcstorm.utils.doom.p.Actions;
+
+import static org.mcstorm.utils.doom.data.Tables.finecosine;
+import static org.mcstorm.utils.doom.data.Tables.finesine;
+
+import org.mcstorm.utils.doom.data.mobjtype_t;
+import org.mcstorm.utils.doom.defines.statenum_t;
+
+import static org.mcstorm.utils.doom.m.fixed_t.FRACBITS;
+import static org.mcstorm.utils.doom.m.fixed_t.FRACUNIT;
+import static org.mcstorm.utils.doom.m.fixed_t.FixedDiv;
+import static org.mcstorm.utils.doom.m.fixed_t.FixedMul;
+import org.mcstorm.utils.doom.p.AbstractLevelLoader;
+import org.mcstorm.utils.doom.p.intercept_t;
+import org.mcstorm.utils.doom.p.mobj_t;
+import static org.mcstorm.utils.doom.p.mobj_t.MF_CORPSE;
+import static org.mcstorm.utils.doom.p.mobj_t.MF_NOBLOOD;
+import static org.mcstorm.utils.doom.p.mobj_t.MF_SHOOTABLE;
+import org.mcstorm.utils.doom.rr.line_t;
+
+import static org.mcstorm.utils.doom.utils.C2JUtils.eval;
+
+import org.mcstorm.utils.doom.data.*;
+import org.mcstorm.utils.doom.doom.SourceCode;
+import org.mcstorm.utils.doom.utils.C2JUtils;
+import org.mcstorm.utils.doom.utils.TraitFactory;
+
+public interface ActionsAttacks extends ActionsAim, ActionsMobj, ActionsSight, ActionsShootEvents {
+
+    TraitFactory.ContextKey<Attacks> KEY_ATTACKS = ACTION_KEY_CHAIN.newKey(ActionsAttacks.class, Attacks::new);
+
+    final class Attacks {
+
+        //
+        // RADIUS ATTACK
+        //
+        public mobj_t bombsource;
+        public mobj_t bombspot;
+        public int bombdamage;
+        ///////////////////// PIT AND PTR FUNCTIONS //////////////////
+        /**
+         * PIT_VileCheck Detect a corpse that could be raised.
+         */
+        public mobj_t vileCorpseHit;
+        public mobj_t vileObj;
+        public int vileTryX;
+        public int vileTryY;
+    }
+
+    //
+    // P_GunShot
+    //
+    default void P_GunShot(mobj_t mo, boolean accurate) {
+        final Spawn targ = contextRequire(KEY_SPAWN);
+        long angle;
+        int damage;
+
+        damage = 5 * (P_Random() % 3 + 1);
+        angle = mo.angle;
+
+        if (!accurate) {
+            angle += (P_Random() - P_Random()) << 18;
+        }
+
+        this.LineAttack(mo, angle, Defines.MISSILERANGE, targ.bulletslope, damage);
+    }
+
+    /**
+     * P_LineAttack If damage == 0, it is just a test trace that will leave linetarget set.
+     *
+     * @param t1
+     * @param angle angle_t
+     * @param distance fixed_t
+     * @param slope fixed_t
+     * @param damage
+     */
+    default void LineAttack(mobj_t t1, @SourceCode.angle_t long angle, @SourceCode.fixed_t int distance, @SourceCode.fixed_t int slope, int damage) {
+        final Spawn targ = contextRequire(KEY_SPAWN);
+        int x2, y2;
+
+        targ.shootthing = t1;
+        targ.la_damage = damage;
+        x2 = t1.x + (distance >> FRACBITS) * Tables.finecosine(angle);
+        y2 = t1.y + (distance >> FRACBITS) * Tables.finesine(angle);
+        targ.shootz = t1.z + (t1.height >> 1) + 8 * FRACUNIT;
+        targ.attackrange = distance;
+        targ.aimslope = slope;
+
+        PathTraverse(t1.x, t1.y, x2, y2, Defines.PT_ADDLINES | Defines.PT_ADDTHINGS, this::ShootTraverse);
+    }
+
+    //
+    // RADIUS ATTACK
+    //
+    /**
+     * P_RadiusAttack Source is the creature that caused the explosion at spot.
+     */
+    default void RadiusAttack(mobj_t spot, mobj_t source, int damage) {
+        final AbstractLevelLoader ll = levelLoader();
+        final Attacks att = contextRequire(KEY_ATTACKS);
+
+        int x;
+        int y;
+
+        int xl;
+        int xh;
+        int yl;
+        int yh;
+
+        @SourceCode.fixed_t
+        int dist;
+
+        dist = (damage + Limits.MAXRADIUS) << FRACBITS;
+        yh = ll.getSafeBlockY(spot.y + dist - ll.bmaporgy);
+        yl = ll.getSafeBlockY(spot.y - dist - ll.bmaporgy);
+        xh = ll.getSafeBlockX(spot.x + dist - ll.bmaporgx);
+        xl = ll.getSafeBlockX(spot.x - dist - ll.bmaporgx);
+        att.bombspot = spot;
+        att.bombsource = source;
+        att.bombdamage = damage;
+
+        for (y = yl; y <= yh; y++) {
+            for (x = xl; x <= xh; x++) {
+                BlockThingsIterator(x, y, this::RadiusAttack);
+            }
+        }
+    }
+
+    ///////////////////// PIT AND PTR FUNCTIONS //////////////////
+    /**
+     * PIT_VileCheck Detect a corpse that could be raised.
+     */
+    @SourceCode.P_Enemy.C(SourceCode.P_Enemy.PIT_VileCheck)
+    default boolean VileCheck(mobj_t thing) {
+        final Attacks att = contextRequire(KEY_ATTACKS);
+
+        int maxdist;
+        boolean check;
+
+        if (!eval(thing.flags & MF_CORPSE)) {
+            return true;    // not a monster
+        }
+        if (thing.mobj_tics != -1) {
+            return true;    // not lying still yet
+        }
+        if (thing.info.raisestate == statenum_t.S_NULL) {
+            return true;    // monster doesn't have a raise state
+        }
+        maxdist = thing.info.radius + info.mobjinfo[mobjtype_t.MT_VILE.ordinal()].radius;
+
+        if (Math.abs(thing.x - att.vileTryX) > maxdist
+            || Math.abs(thing.y - att.vileTryY) > maxdist) {
+            return true;        // not actually touching
+        }
+
+        att.vileCorpseHit = thing;
+        att.vileCorpseHit.momx = att.vileCorpseHit.momy = 0;
+        att.vileCorpseHit.height <<= 2;
+        check = CheckPosition(att.vileCorpseHit, att.vileCorpseHit.x, att.vileCorpseHit.y);
+        att.vileCorpseHit.height >>= 2;
+
+        // check it doesn't fit here, or stop checking
+        return !check;
+    }
+
+    /**
+     * PIT_RadiusAttack "bombsource" is the creature that caused the explosion at "bombspot".
+     */
+    @SourceCode.P_Map.C(SourceCode.P_Map.PIT_RadiusAttack)
+    default boolean RadiusAttack(mobj_t thing) {
+        final Attacks att = contextRequire(KEY_ATTACKS);
+        @SourceCode.fixed_t
+        int dx, dy, dist;
+
+        if (!eval(thing.flags & MF_SHOOTABLE)) {
+            return true;
+        }
+
+        // Boss spider and cyborg
+        // take no damage from concussion.
+        if (thing.type == mobjtype_t.MT_CYBORG || thing.type == mobjtype_t.MT_SPIDER) {
+            return true;
+        }
+
+        dx = Math.abs(thing.x - att.bombspot.x);
+        dy = Math.abs(thing.y - att.bombspot.y);
+
+        dist = dx > dy ? dx : dy;
+        dist = (dist - thing.radius) >> FRACBITS;
+
+        if (dist < 0) {
+            dist = 0;
+        }
+
+        if (dist >= att.bombdamage) {
+            return true;    // out of range
+        }
+        if (CheckSight(thing, att.bombspot)) {
+            // must be in direct path
+            DamageMobj(thing, att.bombspot, att.bombsource, att.bombdamage - dist);
+        }
+
+        return true;
+    }
+
+    ;
+
+    /**
+     * PTR_ShootTraverse
+     *
+     * 9/5/2011: Accepted _D_'s fix
+     */
+    @SourceCode.P_Map.C(SourceCode.P_Map.PTR_ShootTraverse)
+    default boolean ShootTraverse(intercept_t in) {
+        final Spawn targ = contextRequire(KEY_SPAWN);
+        final Movement mov = contextRequire(KEY_MOVEMENT);
+        @SourceCode.fixed_t
+        int x, y, z, frac;
+        line_t li;
+        mobj_t th;
+
+        @SourceCode.fixed_t
+        int slope, dist, thingtopslope, thingbottomslope;
+
+        if (in.isaline) {
+            li = (line_t) in.d();
+
+            if (li.special != 0) {
+                ShootSpecialLine(targ.shootthing, li);
+            }
+
+            if (!C2JUtils.eval(li.flags & line_t.ML_TWOSIDED)) {
+                return gotoHitLine(in, li);
+            }
+
+            // crosses a two sided line
+            LineOpening(li);
+
+            dist = FixedMul(targ.attackrange, in.frac);
+
+            if (li.frontsector.floorheight != li.backsector.floorheight) {
+                slope = FixedDiv(mov.openbottom - targ.shootz, dist);
+                if (slope > targ.aimslope) {
+                    return gotoHitLine(in, li);
+                }
+            }
+
+            if (li.frontsector.ceilingheight != li.backsector.ceilingheight) {
+                slope = FixedDiv(mov.opentop - targ.shootz, dist);
+                if (slope < targ.aimslope) {
+                    return gotoHitLine(in, li);
+                }
+            }
+
+            // shot continues
+            return true;
+
+        }
+
+        // shoot a thing
+        th = (mobj_t) in.d();
+        if (th == targ.shootthing) {
+            return true;        // can't shoot self
+        }
+        if (!eval(th.flags & MF_SHOOTABLE)) {
+            return true;        // corpse or something
+        }
+        // check angles to see if the thing can be aimed at
+        dist = FixedMul(targ.attackrange, in.frac);
+        thingtopslope = FixedDiv(th.z + th.height - targ.shootz, dist);
+
+        if (thingtopslope < targ.aimslope) {
+            return true;        // shot over the thing
+        }
+        thingbottomslope = FixedDiv(th.z - targ.shootz, dist);
+
+        if (thingbottomslope > targ.aimslope) {
+            return true;        // shot under the thing
+        }
+
+        // hit thing
+        // position a bit closer
+        frac = in.frac - FixedDiv(10 * FRACUNIT, targ.attackrange);
+
+        x = targ.trace.x + FixedMul(targ.trace.dx, frac);
+        y = targ.trace.y + FixedMul(targ.trace.dy, frac);
+        z = targ.shootz + FixedMul(targ.aimslope, FixedMul(frac, targ.attackrange));
+
+        // Spawn bullet puffs or blod spots,
+        // depending on target type.
+        if (eval(((mobj_t) in.d()).flags & MF_NOBLOOD)) {
+            SpawnPuff(x, y, z);
+        } else {
+            SpawnBlood(x, y, z, targ.la_damage);
+        }
+
+        if (targ.la_damage != 0) {
+            DamageMobj(th, targ.shootthing, targ.shootthing, targ.la_damage);
+        }
+
+        // don't go any farther
+        return false;
+    }
+}
